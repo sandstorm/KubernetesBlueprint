@@ -19,7 +19,57 @@ fails, and `BACKUP_SUCCESS_COMMAND` only runs when all targets succeeded.
 ## How it works
 
 Volumes and databases are local to a node, so there is **one CronJob per node**, pinned to it via
-`nodeName`. Each run:
+`nodeName`.
+
+```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 24, "rankSpacing": 70}}}%%
+flowchart LR
+    subgraph node["Every node — nightly CronJob"]
+        direction LR
+        subgraph sources[" "]
+            direction TB
+            api["Kubernetes resources<br/>incl. Secrets"]
+            pv[("Volumes<br/>local-path")]
+            maria[("MariaDB")]
+            pg[("PostgreSQL")]
+        end
+        job["backup-{node}<br/>stages everything<br/>per namespace"]
+    end
+
+    subgraph targets["Targets — opt-in, both possible"]
+        direction TB
+        borg[("borg<br/>via SSH")]
+        restic[("restic<br/>S3 · SFTP · …")]
+    end
+
+    ping(["Monitoring ping<br/>optional"])
+
+    api -->|"① kubectl"| job
+    pv -->|"② bind-mount"| job
+    maria -->|"③ dump"| job
+    pg -->|"③ dump"| job
+    job -->|"④ push"| borg
+    job -->|"④ push"| restic
+    job -.->|"⑤ on success"| ping
+
+    classDef source fill:#e8f0fe,stroke:#4a6fa5,color:#1a2b45
+    classDef worker fill:#fff4e0,stroke:#c77d1a,color:#3d2600,font-weight:bold
+    classDef target fill:#e6f4ea,stroke:#3d8b5a,color:#123d22
+    classDef muted fill:#f4f4f4,stroke:#999,color:#444
+    class api,pv,maria,pg source
+    class job worker
+    class borg,restic target
+    class ping muted
+    style node fill:none,stroke:#999,stroke-dasharray:5 4
+    style sources fill:none,stroke:none
+    style targets fill:none,stroke:#999,stroke-dasharray:5 4
+```
+
+Each node runs its own job (privileged, host network). It reads the volumes from
+`/var/lib/rancher/k3s/storage`, reaches the databases on `127.0.0.1`, and stages everything in an `emptyDir`
+before pushing. Credentials come from the `centralized-backup` Secret.
+
+Each run:
 
 1. lists all resources via `kubectl` and writes them to `<namespace>/config/`
 2. bind-mounts each PV directory into `<namespace>/volumes/` (needs a privileged container)
