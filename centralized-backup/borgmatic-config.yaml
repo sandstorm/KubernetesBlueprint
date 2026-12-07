@@ -1,0 +1,29 @@
+# see https://torsion.org/borgmatic/docs/reference/configuration/
+
+# List of source directories to backup. This must match env.TARGET_PATH
+source_directories:
+    - /backup
+
+# repositories are added by TypeScript code
+repositories: []
+    # take repository from BORG_REPO env variable
+    #- path: '::'
+    #  label: BORG_REPO
+
+# exclude_patterns are added by TypeScript code
+exclude_patterns: []
+
+# Retention policy for how many backups to keep.
+keep_daily: 30
+keep_weekly: 26
+keep_monthly: 24
+
+# Avoid excessive archive checking: borg check reads all backup segments to confirm their consistency, which takes long for large repos.
+# Most hosted borg repositories protect against bitrot themselves, so a full check every 6 months is enough.
+# exclude_patterns are added by TypeScript code
+checks:
+    - name: repository
+      frequency: 6 months
+check_repositories: []
+
+compression: zstd,3

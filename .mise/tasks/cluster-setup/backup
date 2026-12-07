@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+#MISE description="Deploy centralized-backup: one nightly backup CronJob per node (resources, volumes, databases)"
+set -euo pipefail
+
+if [ ! -f .cluster.env ]; then
+  gum format -- "**Error:** \`.cluster.env\` not found. Run \`mise run hetzner:setup\` first."
+  exit 1
+fi
+source .cluster.env
+
+export KUBECONFIG="$(pwd)/server-setup/kubeconfig"
+
+BACKUP_IMAGE="${BACKUP_IMAGE:-ghcr.io/sandstorm/kubernetesblueprint/centralized-backup:latest}"
+BACKUP_SCHEDULE="${BACKUP_SCHEDULE:-19 1 * * *}"
+
+# --- Validate configuration ---
+if [ -z "${BORG_REPO:-}" ] && [ -z "${RESTIC_REPOSITORY:-}" ] && ! compgen -v | grep -q '^BORG_REPO__'; then
+  gum format <<'EOM'
+**Error:** no backup target configured in `.cluster.env`.
+
+Set at least one of:
+- `BORG_REPO` (+ `BORG_PASSPHRASE`, `BORG_SSH_KEY_FILE`) — any borg repository via SSH
+- `RESTIC_REPOSITORY` (+ `RESTIC_PASSWORD`, backend credentials) — e.g. S3-compatible storage
+
+See `.cluster.env.example` and `centralized-backup/README.md`.
+EOM
+  exit 1
+fi
+
+# --- Show cluster info as safeguard ---
+CLUSTER_SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || echo "unknown")
+CLUSTER_NAME=$(kubectl config view --minify -o jsonpath='{.clusters[0].name}' 2>/dev/null || echo "unknown")
+NODES=$(kubectl get nodes -o jsonpath='{.items[*].metadata.name}')
+NODE_COUNT=$(wc -w <<<"$NODES" | tr -d ' ')
+
+# Each node needs its own borg repository (borg repos must not be shared between writers).
+# Per node: BORG_REPO__<node name with non-alphanumerics replaced by _>, falling back to BORG_REPO.
+borg_repo_for_node() {
+  local var="BORG_REPO__$(tr -c 'a-zA-Z0-9\n' '_' <<<"$1")"
+  echo "${!var:-${BORG_REPO:-}}"
+}
+if [ -n "${BORG_REPO:-}" ] && [ "$NODE_COUNT" -gt 1 ]; then
+  for NODE_NAME in $NODES; do
+    var="BORG_REPO__$(tr -c 'a-zA-Z0-9\n' '_' <<<"$NODE_NAME")"
+    if [ -z "${!var:-}" ]; then
+      gum format <<EOM
+**Error:** multiple nodes share \`BORG_REPO\`, but each node needs its own borg repository.
+
+Set \`${var}="..."\` in \`.cluster.env\` (one per node).
+EOM
+      exit 1
+    fi
+  done
+fi
+
+TARGETS=""
+[ -n "${BORG_REPO:-}" ] || compgen -v | grep -q '^BORG_REPO__' && TARGETS="${TARGETS} borg"
+[ -n "${RESTIC_REPOSITORY:-}" ] && TARGETS="${TARGETS} restic"
+
+gum format <<EOM
+
+# Centralized Backup
+
+- Cluster: \`${CLUSTER_NAME}\`
+- Server: \`${CLUSTER_SERVER}\`
+- Nodes: \`${NODES}\`
+- Image: \`${BACKUP_IMAGE}\`
+- Schedule: \`${BACKUP_SCHEDULE}\`
+- Targets:${TARGETS}
+- MariaDB: \`${MARIADB_ENABLED:-false}\`, PostgreSQL: \`${POSTGRES_ENABLED:-false}\`
+EOM
+echo ""
+
+gum confirm "Deploy backup jobs to this cluster?" || exit 0
+echo ""
+
+# --- 1. Namespace + RBAC ---
+gum spin --title "Applying namespace and RBAC..." -- \
+  kubectl apply -f centralized-backup/deploy/10_namespace_rbac.yaml
+gum format -- "  ✓ Namespace + read-only ClusterRole applied"
+
+# --- 2. Secret (target credentials + DB admin passwords) ---
+# DB admin passwords are copied from the Secrets the server-setup created for the database operator.
+db_admin_password() {
+  local type="$1"
+  local secret
+  secret=$(kubectl get databaseservers.k8s.sandstorm.de -n operator-database-system \
+    -o jsonpath="{.items[?(@.spec.type==\"${type}\")].spec.adminPasswordSecret}" 2>/dev/null | awk '{print $1}')
+  if [ -z "$secret" ]; then
+    gum format -- "**Error:** no DatabaseServer of type \`${type}\` found. Run \`mise run cluster-setup:operators\` first, or disable it in \`.cluster.env\`." >&2
+    exit 1
+  fi
+  kubectl get secret "$secret" -n operator-database-system -o jsonpath='{.data.admin_password}' | base64 -d
+}
+
+SECRET_ARGS=()
+add_secret() { [ -n "${2:-}" ] && SECRET_ARGS+=("--from-literal=$1=$2"); return 0; }
+
+add_secret BORG_PASSPHRASE "${BORG_PASSPHRASE:-}"
+add_secret RESTIC_REPOSITORY "${RESTIC_REPOSITORY:-}"
+add_secret RESTIC_PASSWORD "${RESTIC_PASSWORD:-}"
+add_secret AWS_ACCESS_KEY_ID "${AWS_ACCESS_KEY_ID:-}"
+add_secret AWS_SECRET_ACCESS_KEY "${AWS_SECRET_ACCESS_KEY:-}"
+add_secret SUCCESS_COMMAND "${BACKUP_SUCCESS_COMMAND:-}"
+add_secret MARIADB_EXCLUDE_DATABASES "${BACKUP_MARIADB_EXCLUDE_DATABASES:-}"
+add_secret PG_EXCLUDE_DATABASES "${BACKUP_PG_EXCLUDE_DATABASES:-}"
+
+if [ "${MARIADB_ENABLED:-false}" = "true" ]; then
+  add_secret MARIADB_PASSWORD "$(db_admin_password mariadb)"
+else
+  add_secret MARIADB_DISABLED "true"
+fi
+if [ "${POSTGRES_ENABLED:-false}" = "true" ]; then
+  add_secret PG_PASSWORD "$(db_admin_password postgres)"
+else
+  add_secret POSTGRES_DISABLED "true"
+fi
+
+kubectl create secret generic centralized-backup -n centralized-backup \
+  "${SECRET_ARGS[@]}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+gum format -- "  ✓ Secret \`centralized-backup\` applied"
+
+if [ -n "${BORG_SSH_KEY_FILE:-}" ]; then
+  kubectl create secret generic centralized-backup-ssh -n centralized-backup \
+    --from-file=id="${BORG_SSH_KEY_FILE/#\~/$HOME}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  gum format -- "  ✓ Secret \`centralized-backup-ssh\` applied"
+fi
+
+# --- 3. One CronJob per node ---
+export BACKUP_IMAGE BACKUP_SCHEDULE
+for NODE_NAME in $NODES; do
+  export NODE_NAME
+  export JOB_NAME="backup-${NODE_NAME}"
+  export NODE_BORG_REPO
+  NODE_BORG_REPO=$(borg_repo_for_node "$NODE_NAME")
+  envsubst '${NODE_NAME} ${JOB_NAME} ${BACKUP_IMAGE} ${BACKUP_SCHEDULE} ${NODE_BORG_REPO}' \
+    < centralized-backup/deploy/20_cronjob.yaml | kubectl apply -f - >/dev/null
+  gum format -- "  ✓ CronJob \`${JOB_NAME}\` → node \`${NODE_NAME}\`"
+done
+
+gum format <<EOM
+
+**✓ Centralized backup deployed!**
+
+Run a backup now (instead of waiting for the schedule):
+\`\`\`
+mise run kubectl -- -n centralized-backup create job --from=cronjob/backup-<node> backup-<node>-manual
+mise run kubectl -- -n centralized-backup logs -f job/backup-<node>-manual
+\`\`\`
+EOM

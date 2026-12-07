@@ -110,6 +110,9 @@ mise run cluster-setup:apply
 # 7. Deploy operators (onecontaineroneport + database)
 mise run cluster-setup:operators
 
+# 7b. Optional: nightly backup of resources, volumes and databases (configure targets in .cluster.env first)
+mise run cluster-setup:backup
+
 # --- Optional: deploy demo apps (uses *.BASE_DOMAIN wildcard DNS) ---
 
 # 8. Deploy Excalidraw (collaborative whiteboard)
@@ -682,7 +685,15 @@ releases up to `.3` (e.g., `v2.12.3`) are free community editions; `.4`+ require
 
 ### Backup & Restore
 
-When using `--cluster-init` (the default), K3s runs an embedded etcd database that stores all cluster state.
+**Application data** (Kubernetes resources incl. Secrets, `local-path` volumes, MariaDB/PostgreSQL dumps) is backed
+up nightly per node by [`centralized-backup`](centralized-backup/README.md) to a borg and/or restic repository:
+
+```bash
+mise run cluster-setup:backup          # deploy one CronJob per node
+mise run centralized-backup:run-now    # run a backup immediately
+```
+
+**Cluster state (etcd):** when using `--cluster-init` (the default), K3s runs an embedded etcd database that stores all cluster state.
 K3s automatically saves etcd snapshots to `/var/lib/rancher/k3s/server/db/snapshots/` (5 snapshots, every 12 hours).
 
 **Manual snapshot** (requires `k3s_install_etcdctl: true`):
@@ -704,8 +715,8 @@ k3s server --cluster-reset --cluster-reset-restore-path=/path/to/snapshot.db
 systemctl start k3s
 ```
 
-**Recommendation:** Automate backups with a cron job or a backup tool (e.g., borgbackup) that regularly copies the
-snapshots directory to offsite storage.
+**Recommendation:** copy the etcd snapshots directory to offsite storage as well. `centralized-backup` covers the
+workloads but not the etcd snapshots.
 
 ### CI/CD Integration
 

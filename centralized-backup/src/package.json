@@ -1,0 +1,25 @@
+{
+  "name": "centralized-backup",
+  "version": "1.0.0",
+  "description": "Periodically backs up cluster resources, volumes and databases of a k3s node",
+  "main": "index.js",
+  "scripts": {
+    "start": "npm run build && npm run execute",
+    "execute": "node build/index.js",
+    "typecheck": "npx tsc --noEmit",
+    "build": "npx esbuild index.ts --bundle --platform=node --outfile=./build/index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "Sandstorm Media GmbH",
+  "license": "ISC",
+  "dependencies": {
+    "@kubernetes/client-node": "^2.0.2",
+    "js-yaml": "^5.5.1",
+    "mariadb": "^3.5.5",
+    "ts-postgres": "^2.0.6"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

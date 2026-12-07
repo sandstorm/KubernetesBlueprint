@@ -1,0 +1,94 @@
+# One CronJob per node — rendered by `mise run cluster-setup:backup` via envsubst.
+# Each job only sees the local volumes and databases of ITS node, so it must be pinned to it.
+#
+# Variables: NODE_NAME, JOB_NAME, BACKUP_IMAGE, BACKUP_SCHEDULE, NODE_BORG_REPO
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ${JOB_NAME}
+  namespace: centralized-backup
+  labels:
+    app.kubernetes.io/name: centralized-backup
+spec:
+  schedule: "${BACKUP_SCHEDULE}"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: centralized-backup
+        spec:
+          serviceAccountName: centralized-backup
+          nodeName: ${NODE_NAME}
+          restartPolicy: Never
+          # host network: the databases run on the host and are reached via 127.0.0.1;
+          # the borg archive name ({hostname}) then is the node's hostname.
+          hostNetwork: true
+          dnsPolicy: ClusterFirstWithHostNet
+          containers:
+            - name: centralized-backup
+              image: ${BACKUP_IMAGE}
+              imagePullPolicy: Always
+              securityContext:
+                # needed for `mount --bind` of the local volumes into the staging dir
+                privileged: true
+              env:
+                - name: TARGET_PATH
+                  value: /backup/data
+                - name: LOCAL_PATH_DIR
+                  value: /var/lib/rancher/k3s/storage
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+                - name: RESTIC_HOST
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+                - name: BORG_REPO
+                  value: "${NODE_BORG_REPO}"
+                - name: BORG_RSH
+                  value: "ssh -i /secrets/ssh/id -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/backup/known_hosts"
+                - name: MARIADB_HOST
+                  value: 127.0.0.1
+                - name: MARIADB_PORT
+                  value: "3306"
+                - name: MARIADB_USER
+                  value: operator-database-admin
+                - name: PG_HOST
+                  value: 127.0.0.1
+                - name: PG_PORT
+                  value: "5432"
+                - name: PG_USER
+                  value: operator-database-admin
+                - name: PG_DATABASE
+                  value: postgres
+              envFrom:
+                # backup target credentials, DB admin passwords, optional settings
+                - secretRef:
+                    name: centralized-backup
+              volumeMounts:
+                - name: staging
+                  mountPath: /backup
+                - name: local-path
+                  mountPath: /var/lib/rancher/k3s/storage
+                  readOnly: true
+                - name: ssh
+                  mountPath: /secrets/ssh
+                  readOnly: true
+          volumes:
+            - name: staging
+              emptyDir: {}
+            - name: local-path
+              hostPath:
+                path: /var/lib/rancher/k3s/storage
+                type: DirectoryOrCreate
+            - name: ssh
+              secret:
+                secretName: centralized-backup-ssh
+                defaultMode: 0400
+                optional: true

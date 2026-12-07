@@ -1,0 +1,34 @@
+# Namespace + read-only cluster access for the backup job.
+# The job dumps ALL resources (incl. Secrets) of the cluster, so it needs get/list on everything.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: centralized-backup
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: centralized-backup
+  namespace: centralized-backup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: centralized-backup-readonly
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: centralized-backup-readonly
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: centralized-backup-readonly
+subjects:
+  - kind: ServiceAccount
+    name: centralized-backup
+    namespace: centralized-backup

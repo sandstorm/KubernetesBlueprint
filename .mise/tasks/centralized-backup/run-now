@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#MISE description="centralized-backup: start a backup on a node right now and follow its logs"
+#USAGE arg "[node]" help="Node to back up (prompted if omitted)"
+set -euo pipefail
+
+if [ ! -f .cluster.env ]; then
+  gum format -- "**Error:** \`.cluster.env\` not found. Run \`mise run hetzner:setup\` first."
+  exit 1
+fi
+export KUBECONFIG="$(pwd)/server-setup/kubeconfig"
+
+NODE="${usage_node:-}"
+if [ -z "$NODE" ]; then
+  NODE=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | gum choose --header "Back up which node?")
+fi
+
+JOB="backup-${NODE}-manual-$(date +%s)"
+kubectl -n centralized-backup create job --from="cronjob/backup-${NODE}" "$JOB"
+gum spin --title "Waiting for pod..." -- \
+  kubectl -n centralized-backup wait --for=condition=Ready pod -l job-name="$JOB" --timeout=120s || true
+kubectl -n centralized-backup logs -f "job/$JOB"
+
+gum format -- "Remove the job when done: \`mise run kubectl -- -n centralized-backup delete job $JOB\`"

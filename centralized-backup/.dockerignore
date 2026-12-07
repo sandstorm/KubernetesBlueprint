@@ -1,0 +1,8 @@
+.idea
+src/node_modules
+src/build
+src/backup
+src/tmp
+backup
+borg-repository
+local-path-provisioner

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="centralized-backup: install deps, typecheck and bundle the TypeScript sources (CI builds the image)"
+set -euo pipefail
+cd centralized-backup/src
+npm ci
+npm run typecheck
+npm run build

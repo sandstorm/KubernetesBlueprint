@@ -1,0 +1,8 @@
+/src/node_modules/
+/src/build/
+/src/backup/
+/src/tmp/
+# local dev runs (contain real cluster data incl. Secrets!)
+/backup/
+/borg-repository/
+/local-path-provisioner/
